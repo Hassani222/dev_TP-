@@ -1,116 +1,124 @@
 # Compte rendu · TP7 : intégration continue, surveillance et déploiement
 
-**Groupe :** à compléter · **Membres :** à compléter · **Date :** 03/12/2026
+**Groupe :** G1 · **Membre :** Safaa Hassani · **Date :** 03/12/2026
 
-> Les liens de runs, durées, résultats du déploiement réseau, tag publié et identité des membres dépendent de vos comptes et machines. Remplacez les champs entre crochets par des observations réelles après exécution.
+Le projet MaintAI est dans `TP7/`. Le dépôt personnel utilisé pour le code est [Hassani222/dev_TP-](https://github.com/Hassani222/dev_TP-); le dossier de rendu est également ajouté au dépôt de groupe [co0kayn/Projet_dev_mob_G7](https://github.com/co0kayn/Projet_dev_mob_G7/tree/main/TP7/safaa%20hassani).
 
 ## 1. Mise en place
 
-Le workflow est à `.github/workflows/ci.yml`, à la racine du dépôt. Dans cette copie, le projet se trouve dans `TP7/` (le polycopié suppose `TP/TP7/`). La commande pytest doit finir par `50 passed` après réalisation des deux sprints.
+Le workflow se trouve à `.github/workflows/ci.yml`, à la racine du dépôt personnel. Son `working-directory` est `TP7`, qui correspond à l’emplacement du projet dans ce dépôt. Depuis la racine du dépôt, installer et lancer le projet ainsi :
+
+```powershell
+cd TP7
+pip install -r requirements.txt
+pip install -e .
+python -m pytest
+```
+
+Résultats locaux de la séquence CI : génération de 5 000 relevés (taux de panne `13.6%`), entraînement terminé avec accuracy `0.904`, recall `0.75`, precision `0.622` (seuil `0.3`), puis `50 passed` en `64.28s`. Ruff a répondu `All checks passed!`. Pytest a affiché 4 avertissements de bibliothèques (Starlette/httpx, SQLAlchemy et schéma MLflow), sans échec.
 
 ## 2. Sprint 1 : le fichier ci.yml
 
-Le workflow complet est dans [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Il installe les dépendances et le package, vérifie Ruff, génère les données et le modèle, lance pytest, conserve le modèle en artefact puis construit l’image. Le job `image` attend le succès de `test`; la publication est réservée aux tags `v*`.
+Le workflow [`ci.yml`](https://github.com/Hassani222/dev_TP-/blob/main/.github/workflows/ci.yml) lance les contrôles sur push vers `main`, pull request et tag `v*`. Le job `test` installe les dépendances, installe MaintAI, lance Ruff, génère les données et le modèle, puis exécute pytest et téléverse l’artefact `maintai-modele`. Le job `image` dépend du succès de `test`, construit l’image Docker et ne la publie dans GHCR que lorsqu’un tag `v*` est poussé.
 
-Premier run de la pull request :
-
-| Question | Réponse observée |
+| Question sur le premier run de PR | Résultat pour ce travail |
 |---|---|
-| Lien du run | [à compléter] |
-| Durée | [à compléter] |
-| Étape en échec | [à relever dans Actions] |
-| Étapes/job « skipped » | [à relever dans Actions] |
-| Tests en échec | Les tests de surveillance de `tests/test_monitoring.py`; copier la liste exacte du journal. |
+| Lien et durée | Aucun run de pull request n’a été effectué ou fourni; le dépôt a reçu des pushes directs sur `main`. |
+| Étape rouge et tests en échec | Non observés. Le polycopié indique que le run intermédiaire du sprint 1 doit montrer 5 tests de surveillance en échec avant leur implémentation; ce n’est pas l’état final du code. |
+| Étapes/job « skipped » | Aucun run rouge disponible. Si `test` échoue, le job `image` est ignoré grâce à `needs: test`. |
 
-Si `.github` reste sous `TP7/`, l’onglet Actions ne charge pas ce workflow : GitHub ne lit que `.github/workflows/` à la racine du dépôt. Une PR rouge montre qu’une vérification configurée a échoué; la fusionner ferait entrer dans `main` un changement qui n’a pas passé les contrôles.
+Résultats CI reproduits localement : Ruff passe; le dataset et l’entraînement passent; pytest termine avec `50 passed, 4 warnings`. Le build Compose de `maintai:0.5.0` et le build Compose sous le tag `maintai:ci` passent. Le `docker build -t maintai:ci .` direct a échoué deux fois car Docker Hub ne résolvait pas (`auth.docker.io`/`registry-1.docker.io`); l’image `maintai:ci` a ensuite été construite avec succès par Compose en utilisant le cache local.
 
-## 3. Sprint 2 : surveiller
+GitHub ne charge un workflow que depuis `.github/workflows/` à la racine du dépôt. Si le dossier `.github` est déplacé sous `TP7/`, l’onglet Actions ne détecte pas le workflow. Une PR rouge ne doit pas être fusionnée car les contrôles configurés n’ont pas réussi.
 
-Le middleware journalise méthode, chemin, statut et durée et alimente les compteurs de `/stats`. Chaque prédiction réussie est ajoutée à `logs/predictions.jsonl`. La détection compare les moyennes reçues à celles de l’entraînement en unités d’écart-type de référence; au-delà du seuil, elle affiche `DÉRIVE`.
+## 3. Sprint 2 : journal et dérive
 
-Trois lignes réelles de `docker compose logs api` :
+Le middleware `log_requests` mesure le temps avant et après `await call_next(request)`, enregistre le statut et la durée en millisecondes, puis écrit une ligne de journal. L’endpoint `/stats` expose les compteurs de requêtes, les erreurs 5xx, la latence moyenne et le nombre de réponses par statut. `predict` ajoute chaque prédiction au fichier `logs/predictions.jsonl`.
 
+`mean_shift` calcule la différence absolue entre la moyenne de référence et la moyenne actuelle, divisée par l’écart-type de référence. Le seuil configuré est `0.5`; le rapport retourne le code `1` si une variable dépasse ce seuil.
+
+J’ai lancé MaintAI en local avec Docker Compose. Le jeu d’entraînement contenait 5 000 relevés. Après la deuxième simulation, le journal contenait 100 relevés cumulés (50 normaux et 50 plus chauds).
+
+| Relevés | Commande | Écarts mesurés (température, vibration, charge, durée) | Code de sortie |
+|---|---|---|---|
+| 50 normaux | `python -m maintai.simulate --key [clé locale]` puis `python -m maintai.drift` | `temperature_c 0.02`, `vibration_mm_s 0.06`, `load_pct 0.02`, `runtime_hours 0.12` — pas de dérive | `0` |
+| 50 normaux puis 50 plus chauds | `python -m maintai.simulate --key [clé locale] --hotter 15 --seed 2` puis `python -m maintai.drift` | `temperature_c 0.76` (**DÉRIVE**), `vibration_mm_s 0.03`, `load_pct 0.04`, `runtime_hours 0.13` | `1` |
+
+Dans PowerShell, afficher le code de sortie immédiatement après `drift` avec `$LASTEXITCODE`. Les simulations ont donné 10 alertes pour le lot normal et 19 pour le lot plus chaud.
+
+Extrait de `docker compose logs api` :
+
+```text
+2026-12-03 20:50:50,768 INFO POST /v1/predict 200 52.4 ms
+2026-12-03 20:50:50,831 INFO POST /v1/predict 200 58.2 ms
+2026-12-03 20:52:05,906 INFO GET /stats 200 6.0 ms
 ```
-[coller trois lignes]
-```
 
-Réponse réelle de `GET /stats` :
+Réponse de `curl.exe http://localhost:8000/stats` :
 
 ```json
-[coller la réponse]
+{"requests":100,"errors":0,"mean_latency_ms":55.6,"by_status":{"200":100}}
 ```
 
-| Relevés | Commande | Sortie de drift (variable, écart) | Code |
-|---|---|---|---|
-| Normaux | `python -m maintai.simulate --key <clé>` | [à capturer; normalement pas de dérive] | [à capturer] |
-| Plus chauds | `python -m maintai.simulate --key <clé> --hotter 15 --seed 2` | [à capturer; température attendue en dérive] | [à capturer] |
-
-Run de PR après sprint 2 : [lien], [durée], [résultat; attendu : vert, 50 tests].
+Run de PR après le sprint 2 : aucun run de PR n’a été effectué ou fourni. Le résultat local équivalent est vert : Ruff passe et les 50 tests passent.
 
 ## 4. Sprint 3 : publier et déployer
 
-Image publiée : `ghcr.io/[propriétaire]/maintai:v0.5.0` (remplacer par la ligne du run de tag).
+L’image de départ construite et exécutée localement est `maintai:0.5.0`. Pour simuler la mise à jour sans publier sur GHCR, j’ai construit temporairement une seconde image locale `maintai:0.5.1` avec la version API `0.5.1`, puis je suis revenu à `maintai:0.5.0`. Les paquets `ghcr.io/hassani222/maintai:v0.5.0` et `v0.5.1` n’ont pas été publiés.
 
-`docker compose ps` sur le PC de déploiement (membre : [nom]) :
+Le déploiement a été vérifié sur le même ordinateur (aucun deuxième PC n’était disponible) :
 
-```
-[coller la sortie]
-```
-
-| Essai depuis un autre PC | Adresse | Réponse observée |
+| Essai | Adresse/commande | Résultat observé |
 |---|---|---|
-| `GET /health` | `http://<IP>:8000/health` | [à relever] |
-| Interface Streamlit | `http://<IP>:8501` | [à relever] |
-| Simulation chaude | `python -m maintai.simulate --url http://<IP>:8000 --key <clé> --hotter 15` | [à relever] |
+| `GET /health` | `http://localhost:8000/health` | `{"status":"ok","model_loaded":true}` |
+| Interface Streamlit | `http://localhost:8501` | HTTP 200 |
+| Simulation normale | `python -m maintai.simulate --key [clé locale]` | 50 relevés envoyés, 10 alertes |
+| Simulation chaude | `python -m maintai.simulate --key [clé locale] --hotter 15 --seed 2` | 50 relevés envoyés, 19 alertes |
+| Dérive locale | `python -m maintai.drift` après les deux lots | `temperature_c` : écart 0.76, DÉRIVE; code de sortie 1 |
 
-Résultat de `docker compose exec api python -m maintai.drift` :
+Les conteneurs `tp7-api-1` et `tp7-ui-1` étaient actifs, avec les ports 8000 et 8501 exposés. L’accès depuis un autre ordinateur n’a pas été testé. Le conteneur compare les relevés avec les données d’entraînement présentes sur la machine où il tourne.
 
-```
-[coller la sortie]
-```
-
-L’écart peut différer de l’essai local parce que la référence (données et écart-type d’entraînement) n’est pas nécessairement la même. Le calcul normalise le décalage par l’écart-type de la référence.
-
-| Étape | `MAINTAI_IMAGE` | Version `/docs` | Durée |
+| Étape | Image locale utilisée (pas de `MAINTAI_IMAGE` GHCR) | Version affichée dans `/docs` | Durée observée |
 |---|---|---|---|
-| Initiale | `ghcr.io/[propriétaire]/maintai:v0.5.0` | [à relever] | [à relever] |
-| Mise à jour | `ghcr.io/[propriétaire]/maintai:v0.5.1` | [à relever] | [à relever] |
-| Retour arrière | `ghcr.io/[propriétaire]/maintai:v0.5.0` | [à relever] | [à relever] |
+| Version initiale, déploiement local | `maintai:0.5.0` | `0.5.0` | Réponse locale vérifiée |
+| Mise à jour locale | `maintai:0.5.1` | `0.5.1` | `9,2 s` (build et redémarrage Compose) |
+| Retour arrière local | `maintai:0.5.0` | `0.5.0` | `6,1 s` (redémarrage Compose) |
 
-Le PC de déploiement a besoin de Docker/Compose, du fichier Compose, d’un `.env` avec clé API et tag d’image, et de `models/` et `data/` extraits de l’artefact CI. Il n’a besoin ni de Python ni du code source; l’image ne contient pas le modèle.
+Le PC de déploiement a besoin de Docker/Compose, de `deploy/compose.yaml`, d’un `.env` contenant `MAINTAI_IMAGE` et `MAINTAI_API_KEY`, ainsi que des dossiers `models/` et `data/` extraits de l’artefact CI. Il n’a besoin ni de Python ni du dépôt source. Le modèle est monté séparément et n’est pas inclus dans l’image.
 
 ## 5. Comparaison : chaîne actuelle, Kubeflow, Azure ML
 
 | Critère | Notre chaîne (MLflow, DVC, Docker, Actions) | Kubeflow | Azure ML |
 |---|---|---|---|
-| Où ça tourne | Actions pour CI; machine Docker pour le service; stockage configuré par l’équipe | Cluster Kubernetes local ou hébergé | Service Azure et ressources cloud ou calcul configuré |
-| Installation/coût | Outils Python/Docker; quotas Actions, registre et stockage | Cluster et composants à maintenir; coût d’infrastructure/exploitation | Compte Azure; calcul, stockage et réseau selon l’usage |
-| Suivi d’expériences | MLflow : paramètres, métriques, artefacts; DVC : versions des données | Pipelines/composants Kubernetes; suivi à assembler selon l’installation | Runs, métriques et artefacts intégrés |
-| Pipeline planifié | CI sur push/PR/tag; planification à ajouter | Pipelines composables et planifiables | Pipelines et tâches planifiables |
-| Mise en service | Image GHCR versionnée et Docker Compose | Déploiement Kubernetes, plus flexible et complexe | Points de terminaison gérés ou calcul configuré |
-| Surveillance | `/health`, `/stats`, journaux, détection statistique simple | Observabilité Kubernetes; surveillance ML selon les composants | Services et intégrations managés selon la configuration |
-| Quand le coût vaut la complexité | Petite équipe, service simple, contrôle direct | Kubernetes déjà maîtrisé, plusieurs pipelines/services | Besoin de gouvernance, calcul managé ou intégrations Azure |
+| Où ça tourne | GitHub Actions pour la CI; service sur une machine Docker; stockage choisi par l’équipe | Cluster Kubernetes local ou hébergé | Service Azure et ressources cloud ou calcul configuré |
+| Installation ou coût | Python, Docker, registre et stockage; quotas Actions selon l’usage | Cluster Kubernetes et composants à installer et maintenir | Compte Azure; calcul, stockage et réseau facturés selon l’usage |
+| Suivi des expériences | MLflow suit paramètres, métriques et artefacts; DVC versionne les données | Pipelines et composants Kubernetes; suivi à assembler selon l’installation | Runs, métriques et artefacts gérés dans la plateforme |
+| Pipeline planifié | CI sur push, PR et tag; planification à ajouter | Pipelines composables et planifiables | Pipelines et tâches planifiables |
+| Mise en service | Image GHCR versionnée et Docker Compose | Déploiement Kubernetes, flexible mais plus complexe | Points de terminaison gérés ou calcul configuré |
+| Surveillance | `/health`, `/stats`, journaux et détection de dérive simple | Observabilité Kubernetes; surveillance ML à configurer | Services et intégrations managés selon la configuration |
+| Quand la complexité est justifiée | Petite équipe et service simple | Kubernetes déjà maîtrisé et plusieurs pipelines de production | Besoin de gouvernance, calcul managé ou intégrations Azure |
 
-Pour MaintAI aujourd’hui, la chaîne actuelle suffit et rend le retour arrière simple. Nous reconsidérerions Kubeflow si l’équipe avait déjà Kubernetes et plusieurs pipelines de production, ou Azure ML si gouvernance et services managés Azure devenaient prioritaires.
+Pour MaintAI aujourd’hui, la chaîne actuelle est suffisante et permet de versionner l’image et de revenir à un tag précédent. Nous envisagerions Kubeflow si l’équipe exploitait déjà Kubernetes et plusieurs pipelines; Azure ML si elle avait besoin de gouvernance centralisée et de services managés Azure.
 
 ## 6. Décision : ADR 006
 
-La CI publie une image versionnée pour un tag `v*`; le modèle et les données sont téléchargés séparément depuis l’artefact du run et placés à côté du fichier Compose. Pour revenir en arrière, on remet l’ancien tag dans `MAINTAI_IMAGE` puis on relance `docker compose up -d`.
+L’ADR 006 retient une image Docker versionnée, publiée par la CI pour chaque tag `v*`, et un artefact CI séparé contenant le modèle et les données. Pour revenir en arrière, on remet l’ancien tag dans `MAINTAI_IMAGE` puis on relance `docker compose up -d`.
 
 ## 7. Questions de compréhension
 
-1. **Que vérifie la CI, et que ne vérifie-t-elle pas ?** Elle contrôle le style, l’installation, la génération du modèle, les tests et la construction d’image dans l’environnement configuré. Elle ne garantit ni la qualité des capteurs réels, ni la justesse en production, ni le bon fonctionnement du réseau de déploiement.
-2. **Pourquoi publier seulement sur un tag `v*` ?** Le tag identifie une version choisie pour livraison. Cela évite de publier chaque changement intermédiaire et permet de retrouver l’image pour déployer ou revenir en arrière.
-3. **D’où vient le secret GHCR ?** GitHub fournit `GITHUB_TOKEN` au workflow; le job reçoit `packages: write`. Aucun mot de passe personnel n’est stocké dans le YAML.
-4. **Quel niveau peut voir une dérive malgré `/health` = `ok` ?** La surveillance du modèle peut détecter un changement des entrées, mais cela ne prouve pas que les prédictions sont fausses ou justes. Il faut des étiquettes de vérité terrain pour évaluer leur qualité.
+1. **Que vérifie la CI, et que ne vérifie-t-elle pas ?** Elle vérifie le style, l’installation, la génération du modèle, les tests et la construction de l’image dans l’environnement configuré. Elle ne garantit ni la qualité des futurs relevés réels, ni la justesse des prédictions en production, ni le bon fonctionnement du réseau du PC de déploiement.
+2. **Pourquoi l’image n’est-elle publiée que pour un tag `v*` ?** Un tag désigne une version approuvée pour livraison. Cela évite de publier chaque changement intermédiaire et permet de retrouver l’image exacte pour le déploiement ou le retour arrière.
+3. **D’où vient le secret utilisé par GHCR ?** GitHub fournit `GITHUB_TOKEN` au workflow. Le job dispose de `packages: write`, donc il peut publier le paquet sans mot de passe personnel inscrit dans le YAML.
+4. **`/health` répond `ok`, mais les prédictions sont fausses : quel niveau peut le voir ?** La surveillance du modèle peut repérer une dérive des entrées, mais elle ne prouve pas que les prédictions sont fausses. Pour mesurer leur justesse, il faut comparer les prédictions aux résultats réels connus.
 
 ## 8. Rendu Git
 
-- Pull request : [lien à compléter]
-- CI verte sur la PR : [oui/non après vérification]
-- Tag `tp7` publié : [oui/non après vérification]
-- `.env`, `models/`, `logs/` ou `data/*.csv` présents dans `git status` : [oui/non après vérification]
+- Dépôt personnel du projet : [Hassani222/dev_TP-](https://github.com/Hassani222/dev_TP-), commit `be26faf`.
+- Dossier de rendu ajouté au dépôt de groupe : [TP7/safaa hassani](https://github.com/co0kayn/Projet_dev_mob_G7/tree/main/TP7/safaa%20hassani), dernier commit `0b07ca9` avant cette mise à jour.
+- Pull request et statut vert d’une PR : aucune PR n’a été fournie; le travail a été poussé directement sur `main`.
+- Tag `tp7` : sa création/p publication n’est pas confirmée.
+- `.env`, `models/`, `logs/`, `data/*.csv` : exclus du commit et ignorés par Git; le `.env` reste local.
 
-## 9. Ce qui reste flou
+## 9. Limites de la simulation
 
-[À compléter par le groupe après la séance.]
+Les validations locales sont faites : lint, 50 tests, entraînement, détection de dérive, image `maintai:0.5.0`/`maintai:ci`, bascule locale `0.5.1` et retour arrière. Aucun run de pull request ni paquet GHCR public n’a été produit; la publication et les permissions GHCR demandent un tag/pipeline GitHub réel. L’accès depuis un autre PC n’a pas été testé. Le build Docker direct a été bloqué par la résolution DNS Docker Hub, même si la construction avec Compose et le cache local a réussi.
